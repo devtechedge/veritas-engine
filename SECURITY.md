@@ -1,104 +1,63 @@
 # Security Assessment - Veritas Engine
 
-**Date:** 2026-09-06  
-**Scope:** Auth, XSS, CORS/origin, secrets, LLM keys, SSE, rate limits, CSP  
-**Context:** Public demo on Vercel (veritas-engine-woad.vercel.app). Simulated mode is default. Real provider spend requires LIVE_MODE=true AND keys (optional PUBLIC_RUN_TOKEN).
+**Updated:** 2026-12-31
+**Scope:** Auth, XSS, CORS/origin, secrets, LLM keys, SSE, rate limits, CSP
+**Context:** Public demo on Vercel (veritas-engine-woad.vercel.app). Demo mode is the default. Real provider spend requires `LIVE_MODE=true` plus keys; `PUBLIC_RUN_TOKEN` optionally gates it with `x-run-token`.
 
----
-
-## Executive summary
+## Summary
 
 | Area | Risk | Notes |
-|------|------|--------|
+|------|------|-------|
 | Authentication | None (accepted) | No accounts. Anyone can launch a simulated brief. |
-| Authorization | N/A | HITL Approve is UX, not an ACL. |
-| XSS | Low-medium | react-markdown; no dangerouslySetInnerHTML. CSP + frame deny. |
-| SQL | Low | Query capped 1-500 chars; maxIterations 1-4. |
-| Secrets in repo | Low | .env* gitignored; .env.example placeholders only. |
-| Tool egress | Accepted (demo) | Live fetch only when live gate passes. |
-| Prompt risk | Accepted (demo) | Live mode feeds retrieved text to the LLM. |
-| Origin | Mitigated | Expensive routes reject cross-origin Origin/Referer. |
-| Rate limit | Mitigated | In-memory ~10/min/IP on run, research. |
-| Live spend | Mitigated | Need LIVE_MODE=true (+ optional x-run-token). Keys alone are not enough. |
+| Authorization | N/A | There is no HITL approval route. |
+| XSS | Low | React text nodes + custom Markdown renderer (no `react-markdown`, no raw HTML injection). Static theme boot script interpolates no user input. CSP + frame deny. |
+| Input | Low | Query capped at 1-500 chars, `maxIterations` 1-4, `Content-Length` capped at 16 KB, provider JSON validated and clamped. |
+| Secrets | Low | `.env*` gitignored; `.env.example` has empty placeholders. |
+| Tool egress | Accepted (demo) | Tavily fetch only when the live gate passes, with a 12-second timeout. |
+| Origin | Mitigated | Expensive POST rejects cross-origin Origin/Referer. |
+| Rate limit | Mitigated | Bounded in-memory ~10/min/IP on `POST /api/research`. |
+| Live spend | Mitigated | Requires `LIVE_MODE=true` plus keys; optional `x-run-token` when `PUBLIC_RUN_TOKEN` is set. Client flags cannot force spend. |
 
-Overall (public demo): Not unhackable while public + unauthenticated spend could be turned on - but casual abuse, framing, secret leak via git, and open LLM burn are blocked by defaults.
-Overall (production product): High - no auth, no tenant isolation.
+Overall (public demo): defaults block casual abuse, framing, secret leaks via git, and open LLM burn. As a production multi-tenant product, auth and tenant isolation are absent.
 
-Do not claim NextAuth/JWT/multi-tenant hardening. Intent: portfolio public, then private repos.
-
----
-
-## 1. Authentication
-
-None. /api/research POST is same-origin + rate-limited.
-
----
-
-## 2. Live provider gate (2026-09-06)
+## Live provider gate
 
 | Condition | Behavior |
 |-----------|----------|
-| LIVE_MODE unset/false | Always simulated (even if Vercel has keys) |
-| LIVE_MODE=true + keys | Live providers allowed |
-| PUBLIC_RUN_TOKEN set | Live only if x-run-token matches; else simulated |
+| `LIVE_MODE` unset/false | Always simulated, even if Vercel has keys |
+| `LIVE_MODE=true` + keys | Live providers allowed |
+| `PUBLIC_RUN_TOKEN` set | Live only if `x-run-token` matches; otherwise simulated |
 
-Client flags cannot force live spend.
+`AsyncLocalStorage` (`runWithLiveGateAsync`) scopes the live decision to one request so concurrent requests cannot inherit another request's live flag.
 
----
+## HTTP headers
 
-## 3. HTTP hardening (2026-09-06)
+`src/lib/security/headers.ts` builds the response headers consumed by `next.config.ts`:
 
-Headers in next.config.js: X-Content-Type-Options nosniff, X-Frame-Options DENY, Referrer-Policy strict-origin-when-cross-origin, Permissions-Policy camera=()/microphone=()/geolocation=(), CSP (default-src self; script/style unsafe-inline for Next; no unsafe-eval; frame-ancestors none; object-src none; base-uri/form-action self).
+- `Content-Security-Policy`: `default-src 'self'`; `script-src 'self' 'unsafe-inline'` (plus `'unsafe-eval'` in development only); `style-src 'self' 'unsafe-inline'`; `img-src 'self' data: blob:`; `font-src 'self'`; `connect-src 'self'` (plus `ws: wss:` in development only); `frame-ancestors 'none'`; `object-src 'none'`; `base-uri 'self'`; `form-action 'self'`.
+- `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, `X-DNS-Prefetch-Control: off`.
+- Vercel/Next emits immutable `Cache-Control` on hashed `/_next/static` assets automatically.
 
-Guards in src/lib/security/http.ts: same-origin + 10/min/IP.
+## Request guards and secrets
 
----
+`src/lib/security/http.ts` implements same-origin checks, a 10/min/IP sliding-window limiter with bounded key storage, `Content-Length` pre-check, and client IP resolution that prefers `x-real-ip` and otherwise takes the rightmost `x-forwarded-for` hop (the leftmost entry is client-supplied and spoofable).
 
-## 4. HITL
+Optional `GEMINI_API_KEY` / `GOOGLE_API_KEY` and `TAVILY_API_KEY` stay on the server. Stream errors are logged server-side by error name and returned to the client as a generic message; provider exception text and API keys are never sent to the browser. LLM plan output is validated by `parsePlan` (max 5 queries, 200 chars each) and critic output by `parseCritique` (score clamped to 1-10, feedback capped at 1,000 chars).
 
-awaiting_approval is UX, not ACL. Approve route is still origin-checked and rate-limited.
+## Supply chain and residual risk
 
----
+- Vitest 5.1.2, Playwright 1.62.1, Next 16.5.3, React 19.3.1; `npm audit` and `npm audit --omit=dev` report 0 vulnerabilities.
+- In-memory rate limits are not shared across serverless instances; they block casual abuse, not distributed traffic.
+- Live mode feeds retrieved text to the LLM. Production use needs auth, tenant isolation, and URL allow-lists for tool egress.
 
-## 5. XSS
+## Re-test
 
-React text + react-markdown. Framing denied.
-
----
-
-## 6. Input validation
-
-Drizzle only. Brief length cap. Calculator charset allow-list (unit-tested).
-
----
-
-## 7. Secrets
-
-Optional GEMINI_API_KEY / TAVILY_API_KEY behind LIVE_MODE / PUBLIC_RUN_TOKEN. Errors truncated; keys never returned.
-
----
-
-## 8. Tool egress
-
-Only when live gate passes. Accepted for demo; production needs URL allow-lists.
-
----
-
-## 9. Agent budget
-
-maxIterations capped at 4; Demo suffix still honored when live is allowed.
-
----
-
-## 10. HTTP surface
-
-See route table in repo README. Guarded: /api/research POST, research.
-
-## 11. Supply chain
-Dependabot patch/minor only.
-## 12. Notes
-Public demo defaults to simulated.
-Enable live only with LIVE_MODE env flag.
-Portfolio demos stay public for now.
-## 13. Re-test
-See package.json scripts for verification.
+```bash
+npm ci
+npm test
+npm run typecheck
+npm run build
+npm audit
+npx playwright install chromium
+npm run test:e2e
+```
