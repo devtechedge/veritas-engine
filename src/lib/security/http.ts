@@ -9,14 +9,40 @@ export type GuardResult =
 
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX = 10;
+const MAX_BUCKETS = 5_000;
 
 type Bucket = { count: number; resetAt: number };
 const buckets = new Map<string, Bucket>();
 
+/** Prefer the platform-set real IP; otherwise take the rightmost XFF hop. */
 export function clientIp(req: Request): string {
+  const real = req.headers.get("x-real-ip")?.trim();
+  if (real) return real;
   const xf = req.headers.get("x-forwarded-for");
-  if (xf) return xf.split(",")[0]!.trim() || "unknown";
-  return req.headers.get("x-real-ip")?.trim() || "unknown";
+  if (xf) {
+    const hops = xf.split(",").map((h) => h.trim()).filter(Boolean);
+    if (hops.length) return hops[hops.length - 1];
+  }
+  return "unknown";
+}
+
+function pruneBuckets(now: number): void {
+  for (const [key, bucket] of buckets) {
+    if (now >= bucket.resetAt) buckets.delete(key);
+  }
+  while (buckets.size >= MAX_BUCKETS) {
+    const oldest = buckets.keys().next().value;
+    if (oldest === undefined) break;
+    buckets.delete(oldest);
+  }
+}
+
+/** Cheap pre-JSON size guard; keeps oversized bodies out of req.json(). */
+export function hasOversizedBody(req: Request, maxBytes = 16_384): boolean {
+  const raw = req.headers.get("content-length");
+  if (!raw) return false;
+  const bytes = Number(raw);
+  return Number.isFinite(bytes) && bytes > maxBytes;
 }
 
 /** Allow same-origin browser POSTs; reject cross-origin. Missing Origin is OK (same-site nav / non-browser). */
@@ -73,6 +99,7 @@ export function assertRateLimit(req: Request, keyPrefix = "api"): GuardResult {
   const ip = clientIp(req);
   const key = `${keyPrefix}:${ip}`;
   const now = Date.now();
+  if (buckets.size >= MAX_BUCKETS) pruneBuckets(now);
   let b = buckets.get(key);
   if (!b || now >= b.resetAt) {
     b = { count: 0, resetAt: now + RATE_WINDOW_MS };

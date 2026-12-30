@@ -1,9 +1,16 @@
 import { Annotation } from "@langchain/langgraph";
 import { BaseMessage } from "@langchain/core/messages";
 
+export interface SourceItem {
+  title: string;
+  url: string;
+}
+
 export interface SearchResult {
   query: string;
   results: string[];
+  sources: SourceItem[];
+  simulated: boolean;
 }
 
 export const VeritasState = Annotation.Root({

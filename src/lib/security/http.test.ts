@@ -2,18 +2,38 @@ import { describe, expect, it, beforeEach } from "vitest";
 import {
   assertSameOrigin,
   assertRateLimit,
+  clientIp,
   guardExpensivePost,
+  hasOversizedBody,
   __resetRateLimitBucketsForTests,
 } from "./http";
 
-function req(init: { origin?: string; referer?: string; host?: string; ip?: string } = {}): Request {
+function req(init: { origin?: string; referer?: string; host?: string; ip?: string; realIp?: string; contentLength?: string } = {}): Request {
   const headers = new Headers();
   headers.set("host", init.host ?? "veritas-engine-woad.vercel.app");
   if (init.origin) headers.set("origin", init.origin);
   if (init.referer) headers.set("referer", init.referer);
   if (init.ip) headers.set("x-forwarded-for", init.ip);
+  if (init.realIp) headers.set("x-real-ip", init.realIp);
+  if (init.contentLength) headers.set("content-length", init.contentLength);
   return new Request("https://veritas-engine-woad.vercel.app/api/run", { method: "POST", headers });
 }
+
+describe("clientIp", () => {
+  it("prefers x-real-ip and ignores spoofed leftmost XFF hops", () => {
+    expect(clientIp(req({ realIp: "203.0.113.9", ip: "1.2.3.4, 5.6.7.8" }))).toBe("203.0.113.9");
+    expect(clientIp(req({ ip: "1.2.3.4, 5.6.7.8" }))).toBe("5.6.7.8");
+    expect(clientIp(req())).toBe("unknown");
+  });
+});
+
+describe("hasOversizedBody", () => {
+  it("flags bodies over the cap and allows normal requests", () => {
+    expect(hasOversizedBody(req({ contentLength: "16385" }))).toBe(true);
+    expect(hasOversizedBody(req({ contentLength: "2048" }))).toBe(false);
+    expect(hasOversizedBody(req())).toBe(false);
+  });
+});
 
 describe("assertSameOrigin", () => {
   it("allows matching Origin", () => {

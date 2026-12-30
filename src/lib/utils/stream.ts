@@ -1,3 +1,3 @@
-export function formatSSE(event: string, data: Record<string, any>): string {
+export function formatSSE(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
