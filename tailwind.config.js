@@ -6,7 +6,12 @@ module.exports = {
     "./src/app/**/*.{js,ts,jsx,tsx,mdx}",
   ],
   theme: {
-    extend: {},
+    extend: {
+      fontSize: {
+        "2xs": ["11px", { lineHeight: "15px" }],
+        "3xs": ["9px", { lineHeight: "12px" }],
+      },
+    },
   },
   plugins: [],
 }

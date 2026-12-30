@@ -3,6 +3,8 @@
 @tailwind utilities;
 
 /* Default light body; dark override when html has .dark (toggled by Dashboard). */
+html { color-scheme: light; }
+html.dark { color-scheme: dark; }
 body {
   background-color: #f8fafc;
   color: #1e293b;
